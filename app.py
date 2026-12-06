@@ -3,6 +3,7 @@ import re
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 import streamlit as st
+st.set_page_config(layout="wide")
 import pandas as pd
 
 from analiza_engine import (
