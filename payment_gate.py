@@ -8,20 +8,27 @@ import streamlit as st
 
 def get_payment_config() -> Dict[str, Any]:
     """Loads payment & access code settings from st.secrets or environment variables with safe defaults."""
-    secrets = {}
+    secrets: Dict[str, Any] = {}
     try:
         secrets = dict(st.secrets)
     except Exception:
         secrets = {}
 
-    pay_sec = secrets.get("payment", {}) if isinstance(secrets.get("payment"), dict) else {}
+    pay_sec_raw = secrets.get("payment")
+    pay_sec = dict(pay_sec_raw) if isinstance(pay_sec_raw, dict) else {}
 
     def _get(key: str, default: str = "") -> str:
-        if key in pay_sec and pay_sec[key] is not None:
+        # 1. Check [payment] section in st.secrets
+        if key in pay_sec and pay_sec[key] is not None and str(pay_sec[key]).strip() != "":
             return str(pay_sec[key]).strip()
-        if key in secrets and secrets[key] is not None:
+        # 2. Check top-level st.secrets (avoiding nested dicts like 'payment')
+        if key in secrets and secrets[key] is not None and not isinstance(secrets[key], dict) and str(secrets[key]).strip() != "":
             return str(secrets[key]).strip()
-        return str(os.environ.get(key, default)).strip()
+        # 3. Check environment variables
+        env_val = os.environ.get(key)
+        if env_val is not None and str(env_val).strip() != "":
+            return str(env_val).strip()
+        return default
 
     raw_codes = pay_sec.get("ACCESS_CODES") or secrets.get("ACCESS_CODES") or os.environ.get("ACCESS_CODES", "")
     if isinstance(raw_codes, (list, tuple, set)):
@@ -32,15 +39,15 @@ def get_payment_config() -> Dict[str, Any]:
     master_secret = _get("ACCESS_SIGNING_SECRET", "SMBK-HEALTH-PRO-2026-SECRET")
 
     return {
-        "PRICE_AMOUNT": _get("PRICE_AMOUNT", "19.00"),
+        "PRICE_AMOUNT": _get("PRICE_AMOUNT", "8.00"),
         "PRICE_CURRENCY": _get("PRICE_CURRENCY", "EUR").upper(),
         "PRODUCT_NAME": _get("PRODUCT_NAME", "Complete Laboratory Report Interpretation & Wellness Plan"),
         # IBAN / SWIFT
-        "BANK_BENEFICIARY": _get("BANK_BENEFICIARY", "Garden of Nature / SMBK"),
-        "BANK_NAME": _get("BANK_NAME", "Your Bank Name"),
-        "BANK_ADDRESS": _get("BANK_ADDRESS", "Serbia"),
-        "BANK_IBAN": _get("BANK_IBAN", "RS35000000000000000000"),
-        "BANK_SWIFT": _get("BANK_SWIFT", "XXXXXXXX"),
+        "BANK_BENEFICIARY": _get("BANK_BENEFICIARY", "Dragan Ljubisavljevic"),
+        "BANK_NAME": _get("BANK_NAME", "Reiffeisen bank"),
+        "BANK_ADDRESS": _get("BANK_ADDRESS", "Jagodina, Serbia"),
+        "BANK_IBAN": _get("BANK_IBAN", "RS352650500000055316122"),
+        "BANK_SWIFT": _get("BANK_SWIFT", "RUBSRSBG"),
         "SUPPORT_EMAIL": _get("SUPPORT_EMAIL", "draganipriroda@gmail.com"),
         # Access codes & HMAC token generator
         "VALID_CODES": valid_codes,
@@ -219,7 +226,11 @@ def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool
     # Optional Admin Code Generator expander (protected by admin password in secrets)
     admin_pwd = ""
     try:
-        admin_pwd = str(st.secrets.get("payment", {}).get("ADMIN_PASSWORD", "") or st.secrets.get("ADMIN_PASSWORD", "")).strip()
+        pay_sec_adm = st.secrets.get("payment", {})
+        if isinstance(pay_sec_adm, dict) and pay_sec_adm.get("ADMIN_PASSWORD"):
+            admin_pwd = str(pay_sec_adm.get("ADMIN_PASSWORD")).strip()
+        elif st.secrets.get("ADMIN_PASSWORD"):
+            admin_pwd = str(st.secrets.get("ADMIN_PASSWORD")).strip()
     except Exception:
         admin_pwd = ""
 
