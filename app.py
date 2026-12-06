@@ -17,6 +17,11 @@ from analiza_engine import (
     SMBK_KATALOG,
 )
 from lis_referentne_baze import LIS_PARAMETRI_REF, LIS_KVALITATIVNI_URIN, normalizuj_naziv_parametra
+from payment_gate import (
+    init_payment_state,
+    process_payment_redirect_callbacks,
+    render_payment_gate_ui,
+)
 from tumacenja_parametara import dohvati_detaljno_tumacenje
 from vezbe_lokomotorni import PROGRAMI_VEZBI, predlozi_program_po_simptomima, dohvati_program_vezbi
 
@@ -164,6 +169,9 @@ if "ocitani_fajlovi_info" not in st.session_state:
 if "param_version" not in st.session_state:
     st.session_state["param_version"] = 0
 
+init_payment_state()
+process_payment_redirect_callbacks()
+
 
 def _resetuj_sve_podatke() -> None:
     """Clears all entered lab parameters, uploaded reports, and previous results so a new user can start fresh."""
@@ -181,6 +189,11 @@ def _resetuj_sve_podatke() -> None:
     st.session_state["pacijent_ime"] = ""
     st.session_state["pacijent_lekovi"] = ""
     st.session_state["ocitani_fajlovi_info"] = []
+    st.session_state["payment_unlocked"] = False
+    st.session_state["payment_method_used"] = ""
+    st.session_state["payment_status_msg"] = ""
+    st.session_state["stripe_checkout_link"] = ""
+    st.session_state["paypal_checkout_link"] = ""
     st.session_state["param_version"] = st.session_state.get("param_version", 0) + 1
     st.session_state["uploader_key"] = st.session_state.get("uploader_key", 0) + 1
     for k in list(st.session_state.keys()):
@@ -524,7 +537,21 @@ with tab_nalaz:
             help="Tailors the 7-day meal plan and weekly shopping list to your preferences.",
         )
 
-    if st.button("🚀 Analyze Lab Report & Generate Complete Report", type="primary", use_container_width=True):
+    st.divider()
+    st.markdown('<span class="step-badge">PAYMENT & ACCESS</span>', unsafe_allow_html=True)
+    st.subheader("Unlock Full Laboratory Interpretation & Complete Report")
+    has_active_labs = bool({k: v for k, v in st.session_state["uneseni_parametri"].items() if v > 0})
+    is_unlocked = render_payment_gate_ui(has_lab_data=has_active_labs)
+
+    if st.button(
+        "🚀 Analyze Lab Report & Generate Complete Report" if is_unlocked else "🔒 Complete Payment Above to Unlock Analysis",
+        type="primary",
+        use_container_width=True,
+        disabled=not is_unlocked,
+    ):
+        if not st.session_state.get("payment_unlocked"):
+            st.error("Access denied: Please complete payment or enter a valid Access Code before running interpretations.")
+            st.stop()
         parametri_za_analizu = {k: v for k, v in st.session_state["uneseni_parametri"].items() if v > 0}
         if not parametri_za_analizu:
             st.error("Please enter at least one numeric parameter in Step 2 or upload a lab report in Step 1 before starting the analysis.")
@@ -577,6 +604,10 @@ with tab_nalaz:
 # TAB 2: DETAILED RESULTS, NUTRITION & PDF
 # ===========================================================================
 with tab_rezultati:
+    if not st.session_state.get("payment_unlocked"):
+        st.warning("🔒 Detailed interpretations, out-of-range parameter analysis, 7-day meal plans, herbal protocols, and PDF downloads are locked until payment is completed in **Tab 1️⃣**.")
+        render_payment_gate_ui(has_lab_data=bool(st.session_state.get("uneseni_parametri")))
+        st.stop()
     rezultat = st.session_state.get("zadnji_rezultat")
     if not rezultat:
         st.info("ℹ️ No analysis has been run yet. Enter your lab parameters in **Tab 1️⃣** and click **Analyze Lab Report**.")
