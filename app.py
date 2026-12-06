@@ -192,8 +192,6 @@ def _resetuj_sve_podatke() -> None:
     st.session_state["payment_unlocked"] = False
     st.session_state["payment_method_used"] = ""
     st.session_state["payment_status_msg"] = ""
-    st.session_state["stripe_checkout_link"] = ""
-    st.session_state["paypal_checkout_link"] = ""
     st.session_state["param_version"] = st.session_state.get("param_version", 0) + 1
     st.session_state["uploader_key"] = st.session_state.get("uploader_key", 0) + 1
     for k in list(st.session_state.keys()):
@@ -544,7 +542,7 @@ with tab_nalaz:
     is_unlocked = render_payment_gate_ui(has_lab_data=has_active_labs, key_prefix="tab1")
 
     if st.button(
-        "🚀 Analyze Lab Report & Generate Complete Report" if is_unlocked else "🔒 Complete Payment Above to Unlock Analysis",
+        "🚀 Analyze Lab Report & Generate Complete Report" if is_unlocked else "🔒 Complete Payment or Enter Access Code Above to Unlock",
         type="primary",
         use_container_width=True,
         disabled=not is_unlocked,
@@ -605,7 +603,7 @@ with tab_nalaz:
 # ===========================================================================
 with tab_rezultati:
     if not st.session_state.get("payment_unlocked"):
-        st.warning("🔒 Detailed interpretations, out-of-range parameter analysis, 7-day meal plans, herbal protocols, and PDF downloads are locked until payment is completed in **Tab 1️⃣**.")
+        st.warning("🔒 Detailed interpretations, out-of-range parameter analysis, 7-day meal plans, herbal protocols, and PDF downloads are locked until unlocked in **Tab 1️⃣** or below.")
         render_payment_gate_ui(has_lab_data=bool(st.session_state.get("uneseni_parametri")), key_prefix="tab2")
         st.stop()
     rezultat = st.session_state.get("zadnji_rezultat")
