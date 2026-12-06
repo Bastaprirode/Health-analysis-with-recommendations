@@ -371,7 +371,7 @@ def process_payment_redirect_callbacks() -> None:
                 st.session_state["payment_status_msg"] = msg
 
 
-def render_payment_gate_ui(has_lab_data: bool) -> bool:
+def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool:
     """
     Renders the English payment & access control panel.
     Users can upload and view extracted lab values freely, but cannot run interpretations
@@ -426,10 +426,10 @@ def render_payment_gate_ui(has_lab_data: bool) -> bool:
         payer_email = st.text_input(
             "Your Email Address (for payment receipt & access backup)",
             placeholder="you@example.com",
-            key="checkout_payer_email",
+            key=f"{key_prefix}_checkout_payer_email",
         )
         if cfg["STRIPE_SECRET_KEY"]:
-            if st.button("💳 Generate Checkout Link & Pay Now", type="primary", use_container_width=True, key="btn_stripe_gen"):
+            if st.button("💳 Generate Checkout Link & Pay Now", type="primary", use_container_width=True, key=f"{key_prefix}_btn_stripe_gen"):
                 url, err = create_stripe_checkout_session(ref_id, payer_email)
                 if url:
                     st.session_state["stripe_checkout_link"] = url
@@ -467,7 +467,7 @@ def render_payment_gate_ui(has_lab_data: bool) -> bool:
             "Your session reference ID is automatically attached."
         )
         if cfg["PAYPAL_CLIENT_ID"] and cfg["PAYPAL_CLIENT_SECRET"]:
-            if st.button("🅿️ Create PayPal Payment Link", type="primary", use_container_width=True, key="btn_paypal_gen"):
+            if st.button("🅿️ Create PayPal Payment Link", type="primary", use_container_width=True, key=f"{key_prefix}_btn_paypal_gen"):
                 url, err = create_paypal_order(ref_id)
                 if url:
                     st.session_state["paypal_checkout_link"] = url
@@ -534,10 +534,10 @@ def render_payment_gate_ui(has_lab_data: bool) -> bool:
                 "Access Code",
                 placeholder="e.g., PRO-XXXX-XXXX",
                 label_visibility="collapsed",
-                key="input_access_code_field",
+                key=f"{key_prefix}_input_access_code_field",
             )
         with c_code2:
-            if st.button("🔓 Unlock Report", type="primary", use_container_width=True, key="btn_verify_access_code"):
+            if st.button("🔓 Unlock Report", type="primary", use_container_width=True, key=f"{key_prefix}_btn_verify_access_code"):
                 ok, msg = verify_access_code(entered_code, ref_id)
                 if ok:
                     st.session_state["payment_unlocked"] = True
@@ -556,9 +556,9 @@ def render_payment_gate_ui(has_lab_data: bool) -> bool:
 
     if admin_pwd:
         with st.expander("🛠️ Administrator: Generate Client Access Code"):
-            pwd_in = st.text_input("Admin Password", type="password", key="admin_pwd_in")
-            client_ref = st.text_input("Client Payment Reference (e.g. LAB-1234ABCD)", value=ref_id, key="admin_client_ref")
-            if st.button("Generate Access Code", key="btn_admin_gen_code"):
+            pwd_in = st.text_input("Admin Password", type="password", key=f"{key_prefix}_admin_pwd_in")
+            client_ref = st.text_input("Client Payment Reference (e.g. LAB-1234ABCD)", value=ref_id, key=f"{key_prefix}_admin_client_ref")
+            if st.button("Generate Access Code", key=f"{key_prefix}_btn_admin_gen_code"):
                 if hmac.compare_digest(pwd_in.strip(), admin_pwd):
                     gen_code = generate_signed_access_code(client_ref)
                     st.success(f"Generated Access Code for `{client_ref}`: **`{gen_code}`**")

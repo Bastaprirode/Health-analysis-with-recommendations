@@ -541,7 +541,7 @@ with tab_nalaz:
     st.markdown('<span class="step-badge">PAYMENT & ACCESS</span>', unsafe_allow_html=True)
     st.subheader("Unlock Full Laboratory Interpretation & Complete Report")
     has_active_labs = bool({k: v for k, v in st.session_state["uneseni_parametri"].items() if v > 0})
-    is_unlocked = render_payment_gate_ui(has_lab_data=has_active_labs)
+    is_unlocked = render_payment_gate_ui(has_lab_data=has_active_labs, key_prefix="tab1")
 
     if st.button(
         "🚀 Analyze Lab Report & Generate Complete Report" if is_unlocked else "🔒 Complete Payment Above to Unlock Analysis",
@@ -606,7 +606,7 @@ with tab_nalaz:
 with tab_rezultati:
     if not st.session_state.get("payment_unlocked"):
         st.warning("🔒 Detailed interpretations, out-of-range parameter analysis, 7-day meal plans, herbal protocols, and PDF downloads are locked until payment is completed in **Tab 1️⃣**.")
-        render_payment_gate_ui(has_lab_data=bool(st.session_state.get("uneseni_parametri")))
+        render_payment_gate_ui(has_lab_data=bool(st.session_state.get("uneseni_parametri")), key_prefix="tab2")
         st.stop()
     rezultat = st.session_state.get("zadnji_rezultat")
     if not rezultat:
