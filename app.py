@@ -281,8 +281,12 @@ def _izracunaj_preporuke_upitnika(odabrani_simptomi: List[str], dodatni_opis: st
 
     st.session_state["upitnik_predlozene_analize"] = predlozene_analize
     st.session_state["upitnik_preporuceni_proizvodi"] = preporuceni_proizvodi
-    st.session_state["upitnik_saveti_tekst"] = "\n\n".join(saveti)
-    st.session_state["upitnik_preporuke_zdravlje"] = "\n\n".join(preporuke_zdravlje)
+    st.session_state["upitnik_saveti_tekst"] = "
+
+".join(saveti)
+    st.session_state["upitnik_preporuke_zdravlje"] = "
+
+".join(preporuke_zdravlje)
 
 
 # ---------------------------------------------------------------------------
@@ -361,12 +365,15 @@ with tab_nalaz:
                 for uf in uploaded_files:
                     f_bytes = uf.read()
                     tekst_fajla = ekstraktuj_tekst_iz_fajla(f_bytes, uf.name)
-                    svi_tekstovi.append(f"--- {uf.name} ---\n{tekst_fajla}")
+                    svi_tekstovi.append(f"--- {uf.name} ---
+{tekst_fajla}")
                     parsirani_f = parsiraj_parametre_iz_teksta(tekst_fajla)
                     spojeni_parametri.update(parsirani_f)
                     info_lista.append(f"{uf.name}: {len(parsirani_f)} parameters")
 
-                st.session_state["ocr_tekst"] = "\n\n".join(svi_tekstovi)
+                st.session_state["ocr_tekst"] = "
+
+".join(svi_tekstovi)
                 st.session_state["ocitani_fajlovi_info"] = info_lista
                 st.session_state["uneseni_parametri"] = dict(spojeni_parametri)
                 st.session_state["param_version"] = st.session_state.get("param_version", 0) + 1

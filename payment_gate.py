@@ -10,21 +10,27 @@ def get_payment_config() -> Dict[str, Any]:
     """Loads payment & access code settings from st.secrets or environment variables with safe defaults."""
     secrets: Dict[str, Any] = {}
     try:
-        secrets = dict(st.secrets)
+        secrets = {k: v for k, v in st.secrets.items()}
     except Exception:
-        secrets = {}
+        try:
+            secrets = dict(st.secrets)
+        except Exception:
+            secrets = {}
 
     pay_sec_raw = secrets.get("payment")
-    pay_sec = dict(pay_sec_raw) if isinstance(pay_sec_raw, dict) else {}
+    pay_sec: Dict[str, Any] = {}
+    if pay_sec_raw is not None:
+        try:
+            pay_sec = {k: v for k, v in pay_sec_raw.items()}
+        except Exception:
+            if isinstance(pay_sec_raw, dict):
+                pay_sec = dict(pay_sec_raw)
 
     def _get(key: str, default: str = "") -> str:
-        # 1. Check [payment] section in st.secrets
         if key in pay_sec and pay_sec[key] is not None and str(pay_sec[key]).strip() != "":
             return str(pay_sec[key]).strip()
-        # 2. Check top-level st.secrets (avoiding nested dicts like 'payment')
         if key in secrets and secrets[key] is not None and not isinstance(secrets[key], dict) and str(secrets[key]).strip() != "":
             return str(secrets[key]).strip()
-        # 3. Check environment variables
         env_val = os.environ.get(key)
         if env_val is not None and str(env_val).strip() != "":
             return str(env_val).strip()
@@ -223,26 +229,44 @@ def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool
             f"with reference `{ref_id}` to receive your Access Code."
         )
 
-    # Optional Admin Code Generator expander (protected by admin password in secrets)
+    # Administrator Code Generator expander (always visible so admin can generate client codes)
     admin_pwd = ""
     try:
-        pay_sec_adm = st.secrets.get("payment", {})
-        if isinstance(pay_sec_adm, dict) and pay_sec_adm.get("ADMIN_PASSWORD"):
-            admin_pwd = str(pay_sec_adm.get("ADMIN_PASSWORD")).strip()
-        elif st.secrets.get("ADMIN_PASSWORD"):
-            admin_pwd = str(st.secrets.get("ADMIN_PASSWORD")).strip()
+        secrets_obj = {k: v for k, v in st.secrets.items()}
+        pay_sec_adm = secrets_obj.get("payment")
+        if pay_sec_adm is not None:
+            pay_dict = {k: v for k, v in pay_sec_adm.items()} if hasattr(pay_sec_adm, "items") else (dict(pay_sec_adm) if isinstance(pay_sec_adm, dict) else {})
+            if pay_dict.get("ADMIN_PASSWORD"):
+                admin_pwd = str(pay_dict.get("ADMIN_PASSWORD")).strip()
+        if not admin_pwd and secrets_obj.get("ADMIN_PASSWORD"):
+            admin_pwd = str(secrets_obj.get("ADMIN_PASSWORD")).strip()
     except Exception:
         admin_pwd = ""
 
-    if admin_pwd:
-        with st.expander("🛠️ Administrator: Generate Client Access Code"):
+    if not admin_pwd:
+        admin_pwd = str(os.environ.get("ADMIN_PASSWORD", "")).strip()
+
+    with st.expander("🛠️ Administrator: Generate Client Access Code"):
+        client_ref = st.text_input(
+            "Client Payment Reference (e.g. LAB-1234ABCD)",
+            value=ref_id,
+            key=f"{key_prefix}_admin_client_ref",
+        )
+        if admin_pwd:
             pwd_in = st.text_input("Admin Password", type="password", key=f"{key_prefix}_admin_pwd_in")
-            client_ref = st.text_input("Client Payment Reference (e.g. LAB-1234ABCD)", value=ref_id, key=f"{key_prefix}_admin_client_ref")
             if st.button("Generate Access Code", key=f"{key_prefix}_btn_admin_gen_code"):
                 if hmac.compare_digest(pwd_in.strip(), admin_pwd):
                     gen_code = generate_signed_access_code(client_ref)
                     st.success(f"Generated Access Code for `{client_ref}`: **`{gen_code}`**")
                 else:
                     st.error("Invalid administrator password.")
+        else:
+            st.info(
+                "Add `ADMIN_PASSWORD = \"your_password\"` under `[payment]` in Streamlit Cloud **Settings → Secrets** "
+                "to protect code generation with your admin password."
+            )
+            if st.button("Generate Access Code (Unprotected Mode)", key=f"{key_prefix}_btn_admin_gen_code_open"):
+                gen_code = generate_signed_access_code(client_ref)
+                st.success(f"Generated Access Code for `{client_ref}`: **`{gen_code}`**")
 
     return False
