@@ -1,7 +1,10 @@
 import hashlib
 import hmac
+import json
 import os
 import time
+import urllib.parse
+import urllib.request
 from typing import Dict, Any, Optional, Tuple
 import streamlit as st
 
@@ -43,6 +46,9 @@ def get_payment_config() -> Dict[str, Any]:
         valid_codes = {c.strip().upper() for c in str(raw_codes).split(",") if c.strip()}
 
     master_secret = _get("ACCESS_SIGNING_SECRET", "SMBK-HEALTH-PRO-2026-SECRET")
+    paypal_mode = _get("PAYPAL_MODE", "live").lower()
+    if paypal_mode not in ("sandbox", "live"):
+        paypal_mode = "live"
 
     return {
         "PRICE_AMOUNT": _get("PRICE_AMOUNT", "8.00"),
@@ -55,6 +61,12 @@ def get_payment_config() -> Dict[str, Any]:
         "BANK_IBAN": _get("BANK_IBAN", "RS352650500000055316122"),
         "BANK_SWIFT": _get("BANK_SWIFT", "RUBSRSBG"),
         "SUPPORT_EMAIL": _get("SUPPORT_EMAIL", "draganipriroda@gmail.com"),
+        # PayPal settings
+        "PAYPAL_MODE": paypal_mode,
+        "PAYPAL_CLIENT_ID": _get("PAYPAL_CLIENT_ID", ""),
+        "PAYPAL_CLIENT_SECRET": _get("PAYPAL_CLIENT_SECRET", ""),
+        "PAYPAL_CHECKOUT_URL": _get("PAYPAL_CHECKOUT_URL", ""),
+        "APP_RETURN_URL": _get("APP_RETURN_URL", ""),
         # Access codes & HMAC token generator
         "VALID_CODES": valid_codes,
         "ACCESS_SIGNING_SECRET": master_secret,
@@ -63,7 +75,7 @@ def get_payment_config() -> Dict[str, Any]:
 
 def generate_signed_access_code(reference_id: str, secret: Optional[str] = None) -> str:
     """
-    Generates a deterministic, verifiable 12-character access code tied to an order/reference ID.
+    Generates a deterministic, verifiable access code tied to an order/reference ID.
     Format: PRO-XXXX-XXXX
     """
     cfg = get_payment_config()
@@ -90,17 +102,14 @@ def verify_access_code(code_input: str, reference_id: str = "") -> Tuple[bool, s
 
     cfg = get_payment_config()
 
-    # 1. Static / configured codes in secrets.toml
     if code in cfg["VALID_CODES"]:
         return True, "Access unlocked via verified access code."
 
-    # 2. Match against current session reference ID
     if reference_id:
         expected = generate_signed_access_code(reference_id, cfg["ACCESS_SIGNING_SECRET"])
         if hmac.compare_digest(code, expected):
             return True, "Access unlocked! Payment reference code verified."
 
-    # 3. Signed format: PRO-<REF>-<8HEX>
     parts = code.split("-")
     if len(parts) == 3 and parts[0] == "PRO" and len(parts[2]) == 8:
         ref_part = parts[1]
@@ -112,11 +121,185 @@ def verify_access_code(code_input: str, reference_id: str = "") -> Tuple[bool, s
         if hmac.compare_digest(parts[2], expected_sig):
             return True, "Access unlocked! Signed voucher verified."
 
-    return False, "Invalid access code. Please check your code or complete bank transfer first."
+    return False, "Invalid access code. Please check your code or complete payment first."
 
 
 # ---------------------------------------------------------------------------
-# STREAMLIT UI RENDERER FOR PAYMENT GATE (ACCESS CODE + IBAN/SWIFT ONLY)
+# PAYPAL ORDERS V2 API HELPERS (CREATE ORDER & CAPTURE/VERIFY PAYMENT)
+# ---------------------------------------------------------------------------
+def _paypal_base_url(mode: str) -> str:
+    return "https://api-m.sandbox.paypal.com" if mode == "sandbox" else "https://api-m.paypal.com"
+
+
+def _paypal_get_access_token(cfg: Dict[str, Any]) -> Tuple[Optional[str], str]:
+    client_id = cfg.get("PAYPAL_CLIENT_ID", "")
+    client_secret = cfg.get("PAYPAL_CLIENT_SECRET", "")
+    if not client_id or not client_secret:
+        return None, "PayPal API credentials (PAYPAL_CLIENT_ID / PAYPAL_CLIENT_SECRET) are not configured."
+
+    base_url = _paypal_base_url(cfg.get("PAYPAL_MODE", "live"))
+    url = f"{base_url}/v1/oauth2/token"
+    data = urllib.parse.urlencode({"grant_type": "client_credentials"}).encode("utf-8")
+
+    import base64
+    auth_b64 = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Authorization": f"Basic {auth_b64}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            token = payload.get("access_token")
+            if token:
+                return token, ""
+            return None, "PayPal did not return an access token."
+    except Exception as exc:
+        return None, f"PayPal authentication error: {exc}"
+
+
+def create_paypal_order(reference_id: str, return_url: str = "") -> Tuple[Optional[str], Optional[str], str]:
+    """
+    Creates a PayPal v2 Order for PRICE_AMOUNT / PRICE_CURRENCY (default 8.00 EUR).
+    Returns (order_id, approve_url, error_message).
+    """
+    cfg = get_payment_config()
+    token, err = _paypal_get_access_token(cfg)
+    if not token:
+        return None, None, err
+
+    base_url = _paypal_base_url(cfg.get("PAYPAL_MODE", "live"))
+    amount_str = f"{float(cfg['PRICE_AMOUNT']):.2f}"
+    currency_str = cfg["PRICE_CURRENCY"]
+
+    app_ctx: Dict[str, Any] = {
+        "brand_name": "Garden of Nature / SMBK",
+        "user_action": "PAY_NOW",
+    }
+    if return_url:
+        sep = "&" if "?" in return_url else "?"
+        app_ctx["return_url"] = f"{return_url}{sep}pp_ref={urllib.parse.quote(reference_id)}"
+        app_ctx["cancel_url"] = f"{return_url}{sep}pp_cancel=1"
+
+    body = {
+        "intent": "CAPTURE",
+        "purchase_units": [
+            {
+                "reference_id": reference_id,
+                "custom_id": reference_id,
+                "description": cfg["PRODUCT_NAME"][:120],
+                "amount": {
+                    "currency_code": currency_str,
+                    "value": amount_str,
+                },
+            }
+        ],
+        "application_context": app_ctx,
+    }
+
+    req = urllib.request.Request(
+        f"{base_url}/v2/checkout/orders",
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "PayPal-Request-Id": f"{reference_id}-{int(time.time())}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            order_id = data.get("id")
+            approve_url = None
+            for link in data.get("links", []):
+                if link.get("rel") in ("approve", "payer-action"):
+                    approve_url = link.get("href")
+                    break
+            if order_id and approve_url:
+                return order_id, approve_url, ""
+            return None, None, "Could not retrieve PayPal approval link."
+    except Exception as exc:
+        return None, None, f"Failed to create PayPal order: {exc}"
+
+
+def capture_and_verify_paypal_order(order_id: str) -> Tuple[bool, str, Dict[str, Any]]:
+    """
+    Captures (or inspects if already captured) a PayPal order and verifies that
+    the amount matches 8.00 EUR (or configured PRICE_AMOUNT/PRICE_CURRENCY) and status is COMPLETED.
+    """
+    cfg = get_payment_config()
+    token, err = _paypal_get_access_token(cfg)
+    if not token:
+        return False, err, {}
+
+    base_url = _paypal_base_url(cfg.get("PAYPAL_MODE", "live"))
+    expected_amount = float(cfg["PRICE_AMOUNT"])
+    expected_currency = cfg["PRICE_CURRENCY"]
+
+    def _extract_completed_payment(order_json: Dict[str, Any]) -> Tuple[bool, str]:
+        status = str(order_json.get("status", "")).upper()
+        if status == "COMPLETED":
+            for pu in order_json.get("purchase_units", []):
+                captures = pu.get("payments", {}).get("captures", [])
+                for cap in captures:
+                    if str(cap.get("status", "")).upper() == "COMPLETED":
+                        amt = cap.get("amount", {})
+                        curr = str(amt.get("currency_code", "")).upper()
+                        try:
+                            val = float(amt.get("value", 0.0))
+                        except Exception:
+                            val = 0.0
+                        if curr == expected_currency and val + 1e-6 >= expected_amount:
+                            return True, f"PayPal payment verified ({val:.2f} {curr})."
+                        return False, f"Payment amount/currency mismatch ({val:.2f} {curr})."
+            return True, "PayPal order completed."
+        return False, f"PayPal order status is {status or 'UNKNOWN'}."
+
+    # 1. Try capturing order
+    cap_req = urllib.request.Request(
+        f"{base_url}/v2/checkout/orders/{urllib.parse.quote(order_id)}/capture",
+        data=b"{}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(cap_req, timeout=15) as resp:
+            cap_data = json.loads(resp.read().decode("utf-8"))
+            ok, msg = _extract_completed_payment(cap_data)
+            if ok:
+                return True, msg, cap_data
+    except Exception:
+        pass
+
+    # 2. Fallback: GET order details (e.g., if already captured)
+    get_req = urllib.request.Request(
+        f"{base_url}/v2/checkout/orders/{urllib.parse.quote(order_id)}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(get_req, timeout=15) as resp:
+            get_data = json.loads(resp.read().decode("utf-8"))
+            ok, msg = _extract_completed_payment(get_data)
+            return ok, msg, get_data
+    except Exception as exc:
+        return False, f"Could not verify PayPal order {order_id}: {exc}", {}
+
+
+# ---------------------------------------------------------------------------
+# STREAMLIT UI RENDERER FOR PAYMENT GATE (PAYPAL + ACCESS CODE + IBAN/SWIFT)
 # ---------------------------------------------------------------------------
 def init_payment_state() -> None:
     if "payment_unlocked" not in st.session_state:
@@ -129,18 +312,65 @@ def init_payment_state() -> None:
         st.session_state["payment_reference_id"] = f"LAB-{short_hash}"
     if "payment_status_msg" not in st.session_state:
         st.session_state["payment_status_msg"] = ""
+    if "paypal_pending_order_id" not in st.session_state:
+        st.session_state["paypal_pending_order_id"] = ""
+    if "paypal_approve_url" not in st.session_state:
+        st.session_state["paypal_approve_url"] = ""
 
 
 def process_payment_redirect_callbacks() -> None:
-    """Kept for backward compatibility with app.py imports."""
+    """
+    Handles automatic return from PayPal checkout (query params: ?token=<ORDER_ID>&pp_ref=<REF>)
+    and automatically unlocks access once payment is verified as COMPLETED.
+    """
     init_payment_state()
+    if st.session_state.get("payment_unlocked"):
+        return
+
+    try:
+        qparams = dict(st.query_params)
+    except Exception:
+        qparams = {}
+
+    def _first(val: Any) -> str:
+        if isinstance(val, (list, tuple)):
+            return str(val[0]).strip() if val else ""
+        return str(val).strip() if val is not None else ""
+
+    pp_token = _first(qparams.get("token")) or _first(qparams.get("pp_order_id")) or st.session_state.get("paypal_pending_order_id", "")
+    pp_cancel = _first(qparams.get("pp_cancel"))
+
+    if pp_cancel == "1":
+        st.session_state["payment_status_msg"] = "PayPal payment was cancelled. You can try again or use another method."
+        try:
+            st.query_params.clear()
+        except Exception:
+            pass
+        return
+
+    if pp_token and (_first(qparams.get("token")) or _first(qparams.get("pp_order_id"))):
+        cfg = get_payment_config()
+        ok, msg, order_data = capture_and_verify_paypal_order(pp_token)
+        if ok:
+            st.session_state["payment_unlocked"] = True
+            st.session_state["payment_method_used"] = f"PayPal ({cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']})"
+            st.session_state["payment_status_msg"] = msg
+            st.session_state["paypal_pending_order_id"] = ""
+            st.session_state["paypal_approve_url"] = ""
+            try:
+                st.query_params.clear()
+            except Exception:
+                pass
+        else:
+            st.session_state["payment_status_msg"] = f"PayPal verification pending/failed: {msg}"
 
 
 def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool:
     """
-    Renders a clean access control panel with only:
-      1. Enter Access Code (instant unlock)
-      2. IBAN / SWIFT Bank Transfer instructions
+    Renders access control panel with:
+      1. PayPal (8.00 EUR automatic unlock)
+      2. Enter Access Code (instant unlock)
+      3. IBAN / SWIFT Bank Transfer
     Returns True if unlocked, False otherwise.
     """
     init_payment_state()
@@ -164,7 +394,7 @@ def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool
                 To unlock <strong>automated clinical interpretations, out-of-range explanations, 7-day meal plans,
                 herbal protocols, supplement/medication notes, and the downloadable PDF report</strong>
                 (<strong>{cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']}</strong>),
-                enter your <strong>Access Code</strong> below or complete an <strong>IBAN / SWIFT Bank Transfer</strong>.
+                pay via <strong>PayPal</strong>, enter your <strong>Access Code</strong>, or complete an <strong>IBAN / SWIFT Bank Transfer</strong>.
             </p>
         </div>
         """,
@@ -174,12 +404,74 @@ def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool
     if st.session_state.get("payment_status_msg"):
         st.warning(st.session_state["payment_status_msg"])
 
-    tab_code, tab_iban = st.tabs([
+    tab_paypal, tab_code, tab_iban = st.tabs([
+        f"💳 PayPal ({cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']})",
         "🔑 Enter Access Code",
         "🏦 IBAN / SWIFT Bank Transfer",
     ])
 
-    # --- TAB 1: ENTER ACCESS CODE ---
+    # --- TAB 1: PAYPAL ---
+    with tab_paypal:
+        st.markdown(f"**Pay {cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']} via PayPal — Automatic Unlock**")
+        st.write(
+            "Complete the payment in PayPal. When you return to the app, access is verified and unlocked automatically."
+        )
+
+        has_api_creds = bool(cfg.get("PAYPAL_CLIENT_ID") and cfg.get("PAYPAL_CLIENT_SECRET"))
+        if has_api_creds:
+            if st.button(
+                f"💳 Generate PayPal Checkout ({cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']})",
+                type="primary",
+                use_container_width=True,
+                key=f"{key_prefix}_btn_create_paypal",
+            ):
+                ret_url = cfg.get("APP_RETURN_URL", "").strip()
+                order_id, approve_url, err = create_paypal_order(ref_id, return_url=ret_url)
+                if order_id and approve_url:
+                    st.session_state["paypal_pending_order_id"] = order_id
+                    st.session_state["paypal_approve_url"] = approve_url
+                    st.rerun()
+                else:
+                    st.error(err or "Could not start PayPal checkout.")
+
+            if st.session_state.get("paypal_approve_url"):
+                st.link_button(
+                    f"👉 Continue to PayPal ({cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']})",
+                    st.session_state["paypal_approve_url"],
+                    use_container_width=True,
+                )
+                pending_oid = st.session_state.get("paypal_pending_order_id", "")
+                if pending_oid and st.button(
+                    "✅ I Completed PayPal Payment — Verify & Unlock Now",
+                    use_container_width=True,
+                    key=f"{key_prefix}_btn_verify_paypal",
+                ):
+                    ok, msg, _ = capture_and_verify_paypal_order(pending_oid)
+                    if ok:
+                        st.session_state["payment_unlocked"] = True
+                        st.session_state["payment_method_used"] = f"PayPal ({cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']})"
+                        st.session_state["payment_status_msg"] = msg
+                        st.session_state["paypal_pending_order_id"] = ""
+                        st.session_state["paypal_approve_url"] = ""
+                        st.rerun()
+                    else:
+                        st.error(msg)
+        else:
+            st.info(
+                "Add `PAYPAL_CLIENT_ID` and `PAYPAL_CLIENT_SECRET` under `[payment]` in Streamlit Cloud **Settings → Secrets** "
+                "for automatic order creation and verification after PayPal checkout."
+            )
+            if cfg.get("PAYPAL_CHECKOUT_URL"):
+                st.link_button(
+                    f"👉 Pay {cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']} via PayPal Link",
+                    cfg["PAYPAL_CHECKOUT_URL"],
+                    use_container_width=True,
+                )
+            st.caption(
+                f"Reference ID: `{ref_id}` • Support: **{cfg['SUPPORT_EMAIL']}**"
+            )
+
+    # --- TAB 2: ENTER ACCESS CODE ---
     with tab_code:
         st.markdown("**Have an Access Code or Voucher?**")
         st.write("Enter your Access Code below to unlock the full interpretation and PDF report immediately.")
@@ -202,7 +494,7 @@ def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool
                 else:
                     st.error(msg)
 
-    # --- TAB 2: IBAN / SWIFT BANK TRANSFER ---
+    # --- TAB 3: IBAN / SWIFT BANK TRANSFER ---
     with tab_iban:
         st.markdown(f"**International & Domestic Wire Transfer — IBAN / SWIFT ({cfg['PRICE_AMOUNT']} {cfg['PRICE_CURRENCY']})**")
         st.write(
@@ -229,7 +521,7 @@ def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool
             f"with reference `{ref_id}` to receive your Access Code."
         )
 
-    # Administrator Code Generator expander (always visible so admin can generate client codes)
+    # Administrator Code Generator expander
     admin_pwd = ""
     try:
         secrets_obj = {k: v for k, v in st.secrets.items()}
@@ -262,7 +554,7 @@ def render_payment_gate_ui(has_lab_data: bool, key_prefix: str = "main") -> bool
                     st.error("Invalid administrator password.")
         else:
             st.info(
-                "Add `ADMIN_PASSWORD = \"your_password\"` under `[payment]` in Streamlit Cloud **Settings → Secrets** "
+                'Add `ADMIN_PASSWORD = "your_password"` under `[payment]` in Streamlit Cloud **Settings → Secrets** '
                 "to protect code generation with your admin password."
             )
             if st.button("Generate Access Code (Unprotected Mode)", key=f"{key_prefix}_btn_admin_gen_code_open"):
